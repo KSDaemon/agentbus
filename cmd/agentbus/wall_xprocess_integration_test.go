@@ -233,7 +233,10 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 		if _, ok := w.Settings.Network["allowedDomains"]; ok {
 			t.Errorf("the Copy wall filters the network: %v", w.Settings.Network)
 		}
-		if !slices.Equal(w.Settings.Filesystem.AllowWrite, []string{"/"}) || !slices.Contains(w.Settings.Filesystem.DenyWrite, walled) {
+		// "/" and then only the turn's own folders inside a hidden folder of
+		// AgentBus's, which srt binds back writable (wall.Spec.Opened).
+		aw := w.Settings.Filesystem.AllowWrite
+		if len(aw) == 0 || aw[0] != "/" || !slices.Contains(aw, w.Dir) || !slices.Contains(w.Settings.Filesystem.DenyWrite, walled) {
 			t.Errorf("the Copy wall's writes %+v, want anywhere but the person's folder %s", w.Settings.Filesystem, walled)
 		}
 		inData := false

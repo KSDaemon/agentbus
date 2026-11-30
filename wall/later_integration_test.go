@@ -88,14 +88,22 @@ func TestRealSrtTheTurnsOwnFoldersInAHiddenOneAreWritten(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for f, body := range map[string]string{"token": "owner-token", "sessions/ws_old/file.txt": "mine", "homes/s_a/.rc": "rc"} {
+	// The harness's login file in the session home is hidden (Spec.Hide), even
+	// though the home comes back through allowRead (srt keeps a file's
+	// denyRead inside an allowRead folder).
+	login := filepath.Join(home, ".claude", ".credentials.json")
+	if err := os.MkdirAll(filepath.Dir(login), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for f, body := range map[string]string{"token": "owner-token", "sessions/ws_old/file.txt": "mine", "homes/s_a/.rc": "rc",
+		"homes/s_a/.claude/.credentials.json": "login"} {
 		if err := os.WriteFile(filepath.Join(data, f), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	script := `cat ` + data + `/token > ` + home + `/token 2>/dev/null; cat file.txt > read; cat ` + home + `/.rc > rc; ` +
-		`echo written > ` + home + `/new; echo done > done`
-	args, _, err := w.Command(filepath.Join(root, "wall"), Spec{Level: Copy, Dir: copyDir, Keep: []string{home},
+		`cat ` + login + ` > login 2>/dev/null; echo written > ` + home + `/new; echo done > done`
+	args, _, err := w.Command(filepath.Join(root, "wall"), Spec{Level: Copy, Dir: copyDir, Keep: []string{home}, Hide: []string{login},
 		Own: []string{data, copies}, Read: []string{filepath.Join(data, "bin")}}, []string{"/bin/sh", "-c", script})
 	if err != nil {
 		t.Fatal(err)
@@ -112,5 +120,8 @@ func TestRealSrtTheTurnsOwnFoldersInAHiddenOneAreWritten(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(home, "token")); len(b) != 0 {
 		t.Errorf("the command in the wall read the token: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(copyDir, "login")); len(b) != 0 {
+		t.Errorf("the command in the wall read the login file in its home: %q", b)
 	}
 }
