@@ -139,40 +139,36 @@ func TestCopySettingsHideTheDataFolder(t *testing.T) {
 	}
 }
 
-// AgentBus's own folders are hidden from a turn's reads, carved like its
-// writes: the token, the stored sign-ins, the record and the other sessions'
-// homes and copies are unreadable, while the turn's own copy, cache and home
-// and the API client's folder (Read) are not. Read opens reads only: the API
-// client's folder stays denied to writes (found 2026-11-30: a Copy turn read
-// the owner's token, and with it could Apply past Review).
-func TestHiddenCarvesAroundTheTurnsOwn(t *testing.T) {
+// AgentBus's own folders are hidden from a turn's reads whole, so what
+// AgentBus makes there later is hidden too, and the turn's own copy, cache
+// and home and the API client's folder (Read) come back: read, and the ones
+// it writes written as well (srt binds allowRead back read-only on Linux).
+// Read opens reads only: the API client's folder stays denied to writes
+// (found 2026-11-30: a Copy turn read the owner's token, and with it could
+// Apply past Review; review of #200: a name made later was readable).
+func TestHiddenIsWholeAndOpenedIsTheTurnsOwn(t *testing.T) {
 	root := realTemp(t)
 	data, copies := filepath.Join(root, "agentbus"), filepath.Join(root, "agentbus-copies")
-	for _, p := range []string{"agentbus/subscriptions", "agentbus/bin", "agentbus/homes/s_a", "agentbus/homes/s_b", "agentbus/walls",
-		"agentbus-copies/ws_a", "agentbus-copies/.caches/ws_a", "agentbus-copies/.isolation/ws_a", "agentbus-copies/ws_b"} {
+	for _, p := range []string{"agentbus/subscriptions", "agentbus/bin", "agentbus/homes/s_a", "agentbus/homes/s_b",
+		"agentbus-copies/ws_a", "agentbus-copies/.caches/ws_a", "agentbus-copies/ws_b"} {
 		if err := os.MkdirAll(filepath.Join(root, p), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, f := range []string{"token", "turns_token", "events.db", "subscriptions/claude.json", "bin/agentbus-api"} {
-		if err := os.WriteFile(filepath.Join(data, f), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	login := filepath.Join(realTemp(t), ".credentials.json")
-	s := Spec{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".caches/ws_a"), filepath.Join(data, "homes/s_a")},
+	outside := filepath.Join(realTemp(t), "home")
+	s := Spec{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".caches/ws_a"), filepath.Join(data, "homes/s_a"), outside},
 		Own: []string{data, copies}, Read: []string{filepath.Join(data, "bin")}, Hide: []string{login}}
-	got, err := s.Hidden()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{login, filepath.Join(data, "token"), filepath.Join(data, "turns_token"), filepath.Join(data, "events.db"),
-		filepath.Join(data, "subscriptions"), filepath.Join(data, "homes/s_b"), filepath.Join(data, "walls"),
-		filepath.Join(copies, ".isolation"), filepath.Join(copies, "ws_b")}
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
+	if got, want := s.Hidden(), []string{login, data, copies}; !slices.Equal(got, want) {
 		t.Fatalf("hidden:\n%q\nwant\n%q", got, want)
+	}
+	read, write := s.Opened()
+	wantWrite := []string{filepath.Join(copies, "ws_a"), filepath.Join(copies, ".caches/ws_a"), filepath.Join(data, "homes/s_a")}
+	if !slices.Equal(write, wantWrite) {
+		t.Fatalf("written back:\n%q\nwant\n%q", write, wantWrite)
+	}
+	if want := append(slices.Clone(wantWrite), filepath.Join(data, "bin")); !slices.Equal(read, want) {
+		t.Fatalf("read back:\n%q\nwant\n%q", read, want)
 	}
 	denied, err := s.Denied()
 	if err != nil {
@@ -181,9 +177,13 @@ func TestHiddenCarvesAroundTheTurnsOwn(t *testing.T) {
 	if !slices.Contains(denied, filepath.Join(data, "bin")) {
 		t.Fatalf("the API client's folder is writable: denied %q", denied)
 	}
-	// With no Own, only Hide is hidden: a wall of no AgentBus folder.
-	if got, err := (Spec{Dir: filepath.Join(copies, "ws_a"), Hide: []string{login}}).Hidden(); err != nil || !slices.Equal(got, []string{login}) {
-		t.Fatalf("hidden with no own folder: %q %v", got, err)
+	// With no Own, only Hide is hidden and nothing comes back.
+	empty := Spec{Dir: filepath.Join(copies, "ws_a"), Hide: []string{login}}
+	if got := empty.Hidden(); !slices.Equal(got, []string{login}) {
+		t.Fatalf("hidden with no own folder: %q", got)
+	}
+	if r, w := empty.Opened(); r != nil || w != nil {
+		t.Fatalf("opened with no own folder: %q %q", r, w)
 	}
 }
 

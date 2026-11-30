@@ -280,10 +280,10 @@ func TestCheckRefusesAReadableSecret(t *testing.T) {
 	if err := Check(built, nil, s.Own, turn, s.Read); err != nil {
 		t.Fatalf("the settings built were refused: %v", err)
 	}
-	without := func(list, p string) []byte {
+	edited := func(list string, edit func([]string) []string) []byte {
 		fs := set["filesystem"].(map[string]any)
 		was := fs[list].([]string)
-		fs[list] = slices.DeleteFunc(slices.Clone(was), func(q string) bool { return q == p })
+		fs[list] = edit(slices.Clone(was))
 		defer func() { fs[list] = was }()
 		b, err := json.Marshal(set)
 		if err != nil {
@@ -291,15 +291,23 @@ func TestCheckRefusesAReadableSecret(t *testing.T) {
 		}
 		return b
 	}
+	without := func(list, p string) []byte {
+		return edited(list, func(l []string) []string { return slices.DeleteFunc(l, func(q string) bool { return q == p }) })
+	}
+	with := func(list, p string) []byte {
+		return edited(list, func(l []string) []string { return append(l, p) })
+	}
 	for name, c := range map[string]struct {
 		settings []byte
 		read     []string
 	}{
-		"the token readable":              {without("denyRead", filepath.Join(data, "token")), s.Read},
-		"the sign-ins readable":           {without("denyRead", filepath.Join(data, "subscriptions")), s.Read},
-		"the API client's folder written": {without("denyWrite", bin), s.Read},
-		"a readable folder not named":     {built, nil},
-		"a read folder through a link":    {built, []string{filepath.Join(root, "data-link", "bin")}},
+		"the data folder not hidden whole":   {without("denyRead", data), s.Read},
+		"the copies folder not hidden whole": {without("denyRead", copies), s.Read},
+		"the sign-ins read back":             {with("allowRead", filepath.Join(data, "subscriptions")), s.Read},
+		"the API client's folder written":    {without("denyWrite", bin), s.Read},
+		"the API client's folder bound back": {with("allowWrite", bin), s.Read},
+		"a readable folder not named":        {built, nil},
+		"a read folder through a link":       {built, []string{filepath.Join(root, "data-link", "bin")}},
 	} {
 		if err := Check(c.settings, nil, s.Own, turn, c.read); !errors.Is(err, ErrUnprotected) {
 			t.Errorf("%s: %v, want refused", name, err)
@@ -320,7 +328,14 @@ func TestCheckNeverCarvesARegisteredFolder(t *testing.T) {
 	if err := Check(carved, []string{project}, nil, []string{copy}, nil); !errors.Is(err, ErrUnprotected) {
 		t.Fatalf("a registered folder, carved: %v, want refused", err)
 	}
-	if err := Check(carved, nil, []string{project}, []string{copy}, nil); err != nil {
+	// A folder of AgentBus's own is also hidden whole, with the turn's copy
+	// read and written back out of it (hiddenWhole).
+	ours := shaped(t, func(m map[string]any) {
+		fs := m["filesystem"].(map[string]any)
+		fs["denyWrite"], fs["denyRead"] = []string{src}, []string{project}
+		fs["allowRead"], fs["allowWrite"] = []string{copy}, []string{"/", copy}
+	})
+	if err := Check(ours, nil, []string{project}, []string{copy}, nil); err != nil {
 		t.Fatalf("the same carve of a folder of AgentBus's own: %v", err)
 	}
 	if err := Check(settingsOf(t, project), []string{project}, nil, []string{copy}, nil); err != nil {
@@ -382,7 +397,7 @@ func TestCheckAcceptsTheTwoShapesOnly(t *testing.T) {
 		if err := Check(b, []string{mine}, nil, []string{copy}, nil); err != nil {
 			t.Errorf("NoSockets %v: the builder's own settings refused: %v", noSockets, err)
 		}
-		if _, _, sockets, _, err := exact(b); err != nil || sockets == noSockets {
+		if _, sockets, _, err := exact(b); err != nil || sockets == noSockets {
 			t.Errorf("NoSockets %v: read as sockets %v, %v", noSockets, sockets, err)
 		}
 		if _, _, err := (Wall{Node: "node", Lib: "index.js"}).Command(filepath.Join(root, fmt.Sprint("wall-", noSockets)), s, []string{"true"}); err != nil {

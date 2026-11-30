@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -18,8 +19,6 @@ var ErrPattern = errors.New("wall: a folder's path holds a character srt reads a
 const (
 	shapeDeniedDomains = `[]`
 	shapeMachLookup    = `["com.apple.trustd.agent"]`
-	shapeAllowRead     = `[]`
-	shapeAllowWrite    = `["/"]`
 	shapeTrue          = `true`
 )
 
@@ -51,27 +50,27 @@ const (
 //     by plain paths: bwrapPath, socatPath and ripgrep, {"command": path}
 //     alone. srt looks up on PATH whichever is not named, in the copy
 //     (Tools). Check refuses one inside a copy or a folder of AgentBus's.
-func exact(settings []byte) (denyWrite, denyRead []string, sockets bool, tools []string, err error) {
+func exact(settings []byte) (f fsLists, sockets bool, tools []string, err error) {
 	keys := []string{"network", "filesystem", "allowPty"}
 	if linuxTools {
 		keys = append(keys, "bwrapPath", "socatPath", "ripgrep")
 	}
 	top, ok := object(settings, keys...)
 	if !ok || !is(top["allowPty"], shapeTrue) {
-		return nil, nil, false, nil, ErrUnprotected
+		return fsLists{}, false, nil, ErrUnprotected
 	}
 	if linuxTools {
 		rg, ok := object(top["ripgrep"], "command")
 		if !ok {
-			return nil, nil, false, nil, ErrUnprotected
+			return fsLists{}, false, nil, ErrUnprotected
 		}
 		for _, raw := range []json.RawMessage{top["bwrapPath"], top["socatPath"], rg["command"]} {
 			var p string
 			if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &p) != nil {
-				return nil, nil, false, nil, ErrUnprotected
+				return fsLists{}, false, nil, ErrUnprotected
 			}
 			if err := plain(p); err != nil {
-				return nil, nil, false, nil, err
+				return fsLists{}, false, nil, err
 			}
 			tools = append(tools, p)
 		}
@@ -84,19 +83,36 @@ func exact(settings []byte) (denyWrite, denyRead []string, sockets bool, tools [
 	}
 	if !ok || !is(net["deniedDomains"], shapeDeniedDomains) ||
 		!is(net["allowLocalBinding"], shapeTrue) || !is(net["allowMachLookup"], shapeMachLookup) {
-		return nil, nil, false, nil, ErrUnprotected
+		return fsLists{}, false, nil, ErrUnprotected
 	}
 	fs, ok := object(top["filesystem"], "denyRead", "allowRead", "allowWrite", "denyWrite")
-	if !ok || !is(fs["allowRead"], shapeAllowRead) || !is(fs["allowWrite"], shapeAllowWrite) {
-		return nil, nil, false, nil, ErrUnprotected
+	if !ok {
+		return fsLists{}, false, nil, ErrUnprotected
 	}
-	if denyWrite, err = plainPaths(fs["denyWrite"]); err != nil {
-		return nil, nil, false, nil, err
+	for _, l := range []struct {
+		to  *[]string
+		key string
+	}{{&f.denyWrite, "denyWrite"}, {&f.denyRead, "denyRead"}, {&f.allowRead, "allowRead"}, {&f.allowWrite, "allowWrite"}} {
+		if *l.to, err = plainPaths(fs[l.key]); err != nil {
+			return fsLists{}, false, nil, err
+		}
 	}
-	if denyRead, err = plainPaths(fs["denyRead"]); err != nil {
-		return nil, nil, false, nil, err
+	// allowWrite is "/" and then only folders srt binds back writable out of
+	// a whole-folder denyRead (Spec.Opened), each also in allowRead.
+	if len(f.allowWrite) == 0 || f.allowWrite[0] != "/" {
+		return fsLists{}, false, nil, ErrUnprotected
 	}
-	return denyWrite, denyRead, sockets, tools, nil
+	for _, w := range f.allowWrite[1:] {
+		if w == "/" || !slices.Contains(f.allowRead, w) {
+			return fsLists{}, false, nil, ErrUnprotected
+		}
+	}
+	return f, sockets, tools, nil
+}
+
+// fsLists are the four path lists of a wall's filesystem settings.
+type fsLists struct {
+	denyWrite, denyRead, allowRead, allowWrite []string
 }
 
 // object reads raw as a JSON object holding exactly these keys, each once

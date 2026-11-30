@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -43,19 +44,21 @@ var ErrUnprotected = errors.New("wall: under its settings a protected folder cou
 //     wall is there, so one the turn could have written would run with no
 //     wall (found in review 2026-11-29, t_d30bb016c76d34ec).
 //
-//   - Reads the same way, around the turn's folders and read (found
-//     2026-11-30: the owner's token was readable from a Copy turn).
+//   - Reads: each folder of ours hidden whole, and only the turn's folders
+//     and read taken back out of it (hiddenWhole; found 2026-11-30: the
+//     owner's token was readable from a Copy turn).
 //
 // turn are the turn's copy, first, and the folders it keeps; read are the
 // folders in ours it reads but never writes (Spec.Read).
 func Check(settings []byte, whole, ours, turn, read []string) error {
 	// The settings are the exact shape the builder makes, and nothing else
-	// (exact): allowWrite is "/", so denyWrite alone tells what is writable,
-	// and allowRead is empty, so denyRead alone tells what is readable.
-	denied, hidden, _, tools, err := exact(settings)
+	// (exact): allowWrite is "/", so denyWrite alone tells what is writable
+	// (its other entries are only binds back out of a hidden folder, below).
+	f, _, tools, err := exact(settings)
 	if err != nil {
 		return err
 	}
+	denied := f.denyWrite
 	outside := append([]string{}, ours...)
 	if len(turn) > 0 {
 		outside = append(outside, turn[0])
@@ -90,8 +93,31 @@ func Check(settings []byte, whole, ours, turn, read []string) error {
 	if err := closed(ours, writable, ownReal); err != nil {
 		return err
 	}
-	readable := func(p string) bool { return !under(p, hidden) }
-	return closed(ours, readable, append(ownReal, readReal...))
+	return hiddenWhole(f, ours, ownReal, readReal)
+}
+
+// hiddenWhole is Check's rule on reads: each folder of ours is hidden whole,
+// so what AgentBus makes in it later is hidden too (review of #200: a name
+// made after the wall started was readable), and only the turn's own folders
+// come back, read (allowRead) and, for the ones it writes, written
+// (allowWrite past "/", which srt binds back writable on Linux).
+func hiddenWhole(f fsLists, ours, own, read []string) error {
+	for _, p := range ours {
+		if !under(resolved(p), f.denyRead) {
+			return ErrUnprotected
+		}
+	}
+	for _, a := range f.allowRead {
+		if !slices.Contains(own, a) && !slices.Contains(read, a) {
+			return ErrUnprotected
+		}
+	}
+	for _, w := range f.allowWrite[1:] {
+		if !slices.Contains(own, w) {
+			return ErrUnprotected
+		}
+	}
+	return nil
 }
 
 // spelled is each of dirs by its real path, spelled in ours (Check).

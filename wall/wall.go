@@ -458,8 +458,8 @@ type Spec struct {
 	// Dir or Keep inside one stays denied: its writes are refused.
 	Deny []string
 	// Own are AgentBus's own folders (its data folder): denied but for the
-	// way to Dir and the folders of Keep in them (Denied), and hidden but for
-	// the way to those and to the folders of Read (Hidden).
+	// way to Dir and the folders of Keep in them (Denied), and hidden whole
+	// but for those and the folders of Read (Hidden, Opened).
 	Own []string
 	// Read are folders in Own the turn reads but never writes: the folder of
 	// AgentBus's API client on its PATH.
@@ -521,29 +521,52 @@ func (s Spec) Denied() ([]string, error) {
 }
 
 // Hidden is what no process in the wall reads: each of Hide, and each folder
-// of Own carved around Dir, Keep and Read as Denied carves it. Own holds the
-// owner token and sign-ins (found 2026-11-30: readable from a Copy turn). A
-// new entry made later on the way is readable, the same limit as for writes.
-func (s Spec) Hidden() ([]string, error) {
+// of Own, whole. Own holds the owner token and sign-ins (found 2026-11-30:
+// readable from a Copy turn), and AgentBus makes more there while a turn runs
+// (open.html, a first sign-in), so no list of its entries is enough (review of
+// #200: a name made after the wall started was readable). The turn's own
+// folders in it come back through Opened.
+func (s Spec) Hidden() []string {
 	var out []string
 	seen := map[string]bool{}
-	add := func(p string) {
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, p)
+	for _, p := range append(append([]string{}, s.Hide...), s.Own...) {
+		if r := resolved(p); !seen[r] {
+			seen[r] = true
+			out = append(out, r)
 		}
 	}
-	for _, h := range s.Hide {
-		add(resolved(h))
+	return out
+}
+
+// Opened are the turn's own folders inside a folder of Own, by real path, as
+// srt takes them back out of a whole-folder denyRead: read, Dir, Keep and
+// Read; write, Dir and Keep. srt re-opens a read inside a denied folder
+// (allowRead overrides denyRead), but on Linux it binds an allowRead folder
+// back read-only over the tmpfs it lays on the denied one, and writable only
+// the allowWrite entries under it, so a folder the turn writes must be in
+// both (srt 0.0.83, pushReadDenyDirMounts).
+func (s Spec) Opened() (read, write []string) {
+	in := func(p string) bool {
+		r := resolved(p)
+		for _, o := range s.Own {
+			if within(r, resolved(o)) {
+				return true
+			}
+		}
+		return false
 	}
-	carved, err := s.carveOwn(append(append([]string{s.Dir}, s.Keep...), s.Read...))
-	if err != nil {
-		return nil, err
+	for _, k := range append([]string{s.Dir}, s.Keep...) {
+		if in(k) {
+			read = append(read, resolved(k))
+			write = append(write, resolved(k))
+		}
 	}
-	for _, p := range carved {
-		add(p)
+	for _, k := range s.Read {
+		if in(k) {
+			read = append(read, resolved(k))
+		}
 	}
-	return out, nil
+	return read, write
 }
 
 // carveOwn is each folder of Own carved around the way to the folders of
@@ -670,7 +693,7 @@ func resolved(p string) string {
 
 // Settings are the srt settings of s, for srt's library (not its CLI, which
 // requires the domain lists). Copy: writes anywhere but Denied, reads
-// anywhere but Hidden, no network filter (no allowedDomains, so srt sets no
+// anywhere but Hidden (but Opened), no network filter (no allowedDomains, so srt sets no
 // network rule and starts no proxy for the command), every Unix socket open.
 // With NoSockets the one key allowAllUnixSockets is left out, and nothing
 // else changes: on Linux srt then starts the command through its seccomp
@@ -683,12 +706,13 @@ func (s Spec) Settings() (map[string]any, error) {
 	if deny == nil {
 		deny = []string{}
 	}
-	hide, err := s.Hidden()
-	if err != nil {
-		return nil, err
-	}
+	hide := s.Hidden()
 	if hide == nil {
 		hide = []string{}
+	}
+	read, write := s.Opened()
+	if read == nil {
+		read = []string{}
 	}
 	network := map[string]any{
 		// srt reads deniedDomains on every config; no allowedDomains is
@@ -710,8 +734,8 @@ func (s Spec) Settings() (map[string]any, error) {
 		"network": network,
 		"filesystem": map[string]any{
 			"denyRead":   hide,
-			"allowRead":  []string{},
-			"allowWrite": []string{"/"},
+			"allowRead":  read,
+			"allowWrite": append([]string{"/"}, write...),
 			"denyWrite":  deny,
 		},
 		"allowPty": true,
@@ -762,7 +786,7 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 	}
 	// And of the two shapes, the one this wall was asked for: a runner whose
 	// walls close Unix sockets never hands srt the open one.
-	if _, _, sockets, _, err := exact(b); err != nil || sockets == s.NoSockets {
+	if _, sockets, _, err := exact(b); err != nil || sockets == s.NoSockets {
 		return nil, "", ErrUnprotected
 	}
 	launch, settings := filepath.Join(dir, "launch.mjs"), filepath.Join(dir, "settings.json")
