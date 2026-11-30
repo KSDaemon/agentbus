@@ -125,6 +125,10 @@ All notable changes to AgentBus. Full notes for each release are on the
   use up its tree. A delivery past a cap is not made; `delivery.refused` in its session says why.
 
 ### Fixed
+- **A Copy session can no longer read AgentBus's data folder.** Its wall hid only the agent's own
+  login file, so a command could read the owner token there and use it to act as you: apply its own
+  work past Review, or read the stored sign-ins. The wall now hides the data folder but for the
+  turn's own home and the API client.
 - **A finished turn always reaches the session that asked for it.** A session an agent's turn
   opens with `POST /api/v0/sessions` now reports to that turn's session: each of its turns that
   ends is delivered there, however it was started. Before, only `ask_agent`, `review_turn` and
